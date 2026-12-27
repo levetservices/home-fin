@@ -93,17 +93,35 @@ struct TabAvatar: View {
         }
     }
 
+    #if os(iOS)
+    @MainActor private static var cache: [String: UIImage] = [:]
+    #else
+    @MainActor private static var cache: [String: NSImage] = [:]
+    #endif
+
+    /// The same picture gives the same image object, so redrawing the tab bar never looks like a change.
     @MainActor private var rendered: Image? {
+        let key = [preset?.emoji, preset?.from, preset?.to, name].map { $0 ?? "" }.joined(separator: "|")
+        if let cached = Self.cache[key] { return Self.image(cached) }
         let renderer = ImageRenderer(content: AvatarView(preset: preset, name: name, size: 26))
         renderer.scale = 3
         #if os(iOS)
         guard let image = renderer.uiImage else { return nil }
-        return Image(uiImage: image.withRenderingMode(.alwaysOriginal))
+        let original = image.withRenderingMode(.alwaysOriginal)
+        Self.cache[key] = original
+        return Self.image(original)
         #else
         guard let image = renderer.nsImage else { return nil }
-        return Image(nsImage: image).renderingMode(.original)
+        Self.cache[key] = image
+        return Self.image(image)
         #endif
     }
+
+    #if os(iOS)
+    private static func image(_ image: UIImage) -> Image { Image(uiImage: image) }
+    #else
+    private static func image(_ image: NSImage) -> Image { Image(nsImage: image).renderingMode(.original) }
+    #endif
 }
 
 /// The top of every tab: a title on the left; AirPlay, Downloads and the bell on the right. It
@@ -201,15 +219,22 @@ extension View {
         }
     }
 
-    /// Reports whether a scroll view has moved past its top.
+    /// Reports whether a scroll view has moved past its top. Headers can shrink when this turns
+    /// true, which moves the scroll position back towards the top; the gap between the two
+    /// thresholds is wider than that, so the header can't flip back and forth forever.
     func trackScrolled(_ scrolled: Binding<Bool>) -> some View {
-        onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentOffset.y + geometry.contentInsets.top > 8
-        } action: { _, value in
+        onScrollGeometryChange(for: ScrollZone.self) { geometry in
+            let distance = geometry.contentOffset.y + geometry.contentInsets.top
+            return distance <= 8 ? .top : distance > 72 ? .scrolled : .between
+        } action: { _, zone in
+            guard zone != .between else { return }
+            let value = zone == .scrolled
             if scrolled.wrappedValue != value { scrolled.wrappedValue = value }
         }
     }
 }
+
+private enum ScrollZone { case top, between, scrolled }
 
 /// Signed in but the server can't be reached: Netflix's offline mode, with downloads.
 struct OfflineView: View {
