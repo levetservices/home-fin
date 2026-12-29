@@ -7,8 +7,14 @@ const VERSION = '1.0.0';
 /** Jellyfin parental rating ceilings for each profile maturity level. */
 export const MATURITY_RATINGS = { kids: 10, teen: 13, all: null };
 
+/**
+ * A value for the Authorization header. Headers can't carry characters like the curly apostrophe in
+ * "Sam’s MacBook Pro", so anything beyond plain ASCII is percent-encoded; Jellyfin decodes it.
+ */
 function quote(value) {
-    return String(value ?? '').replace(/["\\\r\n]/g, '');
+    return String(value ?? '').toWellFormed()
+        .replace(/["\\\r\n]/g, '')
+        .replace(/[^\x20-\x7e]|[%+]/gu, encodeURIComponent);
 }
 
 export function createJellyfinClient({ url, apiKey, fetchImpl = fetch }) {

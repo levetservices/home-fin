@@ -45,7 +45,13 @@ public struct DeviceIdentity: Sendable, Equatable {
 
     /// The `MediaBrowser …` Authorization header Jellyfin expects, with the token once signed in.
     public func authorization(token: String?) -> String {
-        func clean(_ value: String) -> String { value.replacingOccurrences(of: "\"", with: "") }
+        // Headers are plain ASCII: a Mac called "Sam’s MacBook Pro" has to be percent-encoded
+        // (Jellyfin decodes it).
+        let plain = CharacterSet(charactersIn: " "..."~").subtracting(CharacterSet(charactersIn: "%+"))
+        func clean(_ value: String) -> String {
+            let unquoted = value.replacingOccurrences(of: "\"", with: "")
+            return unquoted.addingPercentEncoding(withAllowedCharacters: plain) ?? unquoted
+        }
         var header = "MediaBrowser Client=\"\(clean(client))\", Device=\"\(clean(name))\", DeviceId=\"\(clean(id))\", Version=\"\(clean(version))\""
         if let token { header += ", Token=\"\(clean(token))\"" }
         return header

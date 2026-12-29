@@ -196,6 +196,22 @@ describe('sign in', () => {
 });
 
 describe('visitor addresses and sign-in limits', () => {
+    it('signs in from a device whose name has characters headers cannot carry', async () => {
+        const seen = [];
+        const client = createJellyfinClient({
+            url: 'http://jellyfin.test', apiKey: 'k',
+            fetchImpl: async (url, init) => {
+                seen.push(new Headers(init.headers).get('authorization'));
+                return new Response('{}', { headers: { 'content-type': 'application/json' } });
+            }
+        });
+        for (const name of ['Sam\u2019s MacBook Pro', 'Caf\u00e9 \u{1F4F1} 100%+', 'cut \ud83d']) {
+            await client.authenticate('u', 'p', { id: 'd', name });
+        }
+        assert.match(seen[0], /Device="Sam%E2%80%99s MacBook Pro"/);
+        assert.match(seen[1], /Device="Caf%C3%A9 %F0%9F%93%B1 100%25%2B"/);
+    });
+
     it('only believes X-Forwarded-For when told the proxy is trusted', () => {
         const req = { socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-forwarded-for': '6.6.6.6, 203.0.113.9', 'cf-connecting-ip': '7.7.7.7' } };
         assert.equal(clientIp(req), '127.0.0.1');
