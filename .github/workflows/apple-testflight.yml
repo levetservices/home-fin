@@ -32,7 +32,7 @@ jobs:
   archive:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[testflight]')
     name: ${{ matrix.platform }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
     strategy:
       fail-fast: false
