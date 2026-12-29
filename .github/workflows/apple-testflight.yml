@@ -88,17 +88,17 @@ jobs:
         working-directory: apple
         run: |
           set -o pipefail
-          # iOS has no entitlements to keep, so it's signed only at export, with the cloud-managed
-          # distribution certificate. Signing here would want a development certificate (whose key
-          # isn't on the runner) and a registered device.
-          EXTRA=""
-          if [ "${{ matrix.platform }}" = iOS ]; then EXTRA="CODE_SIGNING_ALLOWED=NO"; fi
+          # Really signed only at export, with the cloud-managed distribution certificate. Signing here
+          # would want a development certificate, whose key isn't on the runner. The Mac app is given a
+          # throwaway signature so its sandbox entitlements stay with it; iOS has none to keep.
+          if [ "${{ matrix.platform }}" = iOS ]; then
+            SIGNING=(CODE_SIGNING_ALLOWED=NO)
+          else
+            SIGNING=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=-)
+          fi
           xcodebuild archive -project HomeFin.xcodeproj -scheme HomeFin -configuration Release \
             -destination '${{ matrix.destination }}' -archivePath build/HomeFin.xcarchive \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD_NUMBER" $EXTRA \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8 \
-            -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" "${SIGNING[@]}" \
             | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
           grep -q "ARCHIVE SUCCEEDED" archive.log
 

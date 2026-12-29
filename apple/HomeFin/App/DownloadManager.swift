@@ -20,6 +20,10 @@ final class DownloadManager: NSObject {
     @ObservationIgnored private var chunkSession: AVAssetDownloadURLSession!
     /// Being set up right now, so two taps (or a tap and an automatic restart) don't start it twice.
     @ObservationIgnored private var starting: Set<String> = []
+    /// Failed goes in a row, without any progress in between, for each chunked download.
+    @ObservationIgnored private var setbacks: [String: Int] = [:]
+    /// Already fetched again from the start once.
+    @ObservationIgnored private var startedAfresh: Set<String> = []
     /// Carries on a download the system reports as cut off; set once someone is signed in.
     @ObservationIgnored private var restart: (@MainActor (DownloadRecord) async -> Void)?
 
@@ -90,6 +94,7 @@ final class DownloadManager: NSObject {
         defer { starting.remove(item.id) }
 
         if let partial = partialPackage(item.id) {
+            setbacks[item.id] = nil
             restarted(item.id)
             startChunks(partial, id: item.id, title: item.name, wifiOnly: wifiOnly)
             return
@@ -180,6 +185,8 @@ final class DownloadManager: NSObject {
 
     func delete(_ itemId: String) {
         cancelTask(for: itemId)
+        setbacks[itemId] = nil
+        startedAfresh.remove(itemId)
         store.remove(itemId)
         reload()
     }
@@ -203,6 +210,8 @@ final class DownloadManager: NSObject {
         // Listed before asking for the tasks: a download started meanwhile isn't interrupted.
         let candidates = store.all().filter { $0.state == .downloading && !starting.contains($0.id) }.map(\.id)
         let running = Set(await runningTasks().compactMap(\.taskDescription))
+        // The system is still fetching it, whatever we last heard.
+        for id in running where store.record(id)?.state == .failed { restarted(id) }
         for id in candidates where !running.contains(id) {
             guard let record = store.record(id), record.state == .downloading else { continue }
             let file = store.fileURL(for: record)
@@ -280,28 +289,52 @@ final class DownloadManager: NSObject {
 
     fileprivate func chunksProgressed(_ itemId: String, fraction: Double, received: Int64) {
         guard let current = store.record(itemId), current.state != .finished else { return }
+        var gained = false
         let new = store.update(itemId, saving: false) { record in
             // After carrying on, the system counts from nothing for a moment: never go backwards.
+            if fraction > (record.progress ?? 0) { gained = true }
             record.progress = max(record.progress ?? 0, fraction)
             record.bytesWritten = max(record.bytesWritten, received)
             record.state = .downloading
         }
+        if gained { setbacks[itemId] = nil }
         guard let new, let old = record(itemId) else { return }
         if old.state != .downloading || old.bytesWritten == 0 || Int(new.fraction * 100) != Int(old.fraction * 100) { reload() }
     }
 
-    /// The system couldn't carry on a part-finished package (its sign-in expired, or it's damaged):
-    /// drop it and fetch a new copy. That one starts from the server, so this can't go round in circles.
-    fileprivate func startAfresh(_ itemId: String, reason: String) {
-        guard let current = store.record(itemId) else { return }
-        try? FileManager.default.removeItem(at: store.fileURL(for: current))
-        store.update(itemId) {
-            $0.assetPath = nil
-            $0.progress = nil
-            $0.bytesWritten = 0
+    /// A chunked download stopped partway (Apple's downloader gives up at the first chunk it can't
+    /// get). Almost always worth carrying on: straight away, then after longer and longer waits. It
+    /// stays "downloading" meanwhile. Only when a package keeps failing without getting anywhere is
+    /// it taken to be damaged, or its sign-in expired, and fetched again from the start.
+    fileprivate func chunksStopped(_ itemId: String, reason: String) {
+        guard let current = store.record(itemId), current.state != .finished else { return }
+        let count = (setbacks[itemId] ?? 0) + 1
+        setbacks[itemId] = count
+        let package = partialPackage(itemId)
+        guard count <= 4, let partial = package else {
+            if package != nil {
+                try? FileManager.default.removeItem(at: store.fileURL(for: current))
+                store.update(itemId) {
+                    $0.assetPath = nil
+                    $0.progress = nil
+                    $0.bytesWritten = 0
+                }
+            }
+            // One fresh start; if that gets stuck as well, it's up to the viewer (no fetching the same
+            // gigabytes round and round).
+            let firstTime = startedAfresh.insert(itemId).inserted
+            failed(itemId, reason: reason, interrupted: firstTime)
+            setbacks[itemId] = nil
+            if firstTime, let restart, let record = record(itemId) { Task { await restart(record) } }
+            return
         }
-        failed(itemId, reason: reason, interrupted: true)
-        if let restart, let record = record(itemId) { Task { await restart(record) } }
+        let wifiOnly = UserDefaults.standard.object(forKey: "homefin.downloadWifiOnly") as? Bool ?? true
+        Task {
+            try? await Task.sleep(for: .seconds([1, 5, 15, 30][count - 1]))
+            guard let record = store.record(itemId), record.state == .downloading,
+                  !(await runningTasks().contains { $0.taskDescription == itemId }) else { return }
+            startChunks(partial, id: itemId, title: current.item.name, wifiOnly: wifiOnly)
+        }
     }
 
     /// A chunked download is a folder of chunks.
@@ -315,6 +348,8 @@ final class DownloadManager: NSObject {
     }
 
     fileprivate func finished(_ itemId: String, bytes: Int64) {
+        setbacks[itemId] = nil
+        startedAfresh.remove(itemId)
         store.update(itemId) { record in
             record.state = .finished
             record.failure = nil
@@ -394,19 +429,17 @@ extension DownloadManager: URLSessionDownloadDelegate {
             store.saveResumeData(data, for: id)
         }
         let reason = error.localizedDescription
-        // A lost connection leaves a package worth keeping; any other error carrying one on doesn't.
-        let connectionErrors: Set<URLError.Code> = [
-            .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost,
-            .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff
-        ]
-        let lostConnection = (error as? URLError).map { connectionErrors.contains($0.code) } ?? false
-        let carryingOn = chunks?.urlAsset.url.isFileURL == true
         // Cancelled from the system's own download display: leave it alone.
         let byViewer = (error as NSError).domain == NSCocoaErrorDomain && (error as NSError).code == NSUserCancelledError
+        let isChunks = chunks != nil
         Task { @MainActor in
-            if carryingOn, !bySystem, !lostConnection, !byViewer {
-                self.startAfresh(id, reason: reason)
-            } else if bySystem { self.cutOff(id) } else { self.failed(id, reason: reason, interrupted: error is URLError) }
+            if bySystem {
+                self.cutOff(id)
+            } else if isChunks, !byViewer {
+                self.chunksStopped(id, reason: reason)
+            } else {
+                self.failed(id, reason: byViewer ? "It was cancelled." : reason, interrupted: error is URLError)
+            }
         }
     }
 
