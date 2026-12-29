@@ -902,11 +902,12 @@ struct BrightnessSlider: View {
             GeometryReader { proxy in
                 ZStack(alignment: .bottom) {
                     Capsule().fill(.white.opacity(0.3))
-                    Capsule().fill(.white).frame(height: proxy.size.height * value)
+                    Capsule().fill(.white).frame(height: proxy.size.height * CGFloat(value))
                 }
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                    value = min(1, max(0, 1 - drag.location.y / proxy.size.height))
+                    let fraction = Double(drag.location.y / proxy.size.height)
+                    value = min(1.0, max(0.0, 1.0 - fraction))
                 })
             }
             .frame(width: 4, height: 110)
