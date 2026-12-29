@@ -128,7 +128,8 @@ works on your home Wi-Fi.
   mobile data (Automatic caps it at 4 Mbps; Save Data, Maximum Data and Wi-Fi
   Only work as on Netflix).
 * Downloads keep the original file when the device plays it as it is (MP4 /
-  MOV with H.264 or HEVC), otherwise the server converts a copy to MP4
+  MOV with H.264 or HEVC), otherwise the server converts a copy and
+  sends it in chunks (HLS, saved as a `.movpkg`), so it can carry on after an interruption
   (Standard ≈ 720p, Higher ≈ 1080p). They keep downloading with the app
   closed. Positions watched offline are sent to the server when it's next
   reachable. With no connection at launch, the app opens straight to

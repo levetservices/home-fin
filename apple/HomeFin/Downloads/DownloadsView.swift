@@ -10,6 +10,8 @@ struct DownloadButton: View {
 
     var item: Item
     var style: Style
+    /// Plays the finished download; nil uses the model directly.
+    var onPlay: ((Item) -> Void)?
     @Environment(AppModel.self) private var model
     @State private var confirmDelete = false
 
@@ -32,7 +34,10 @@ struct DownloadButton: View {
         .confirmationDialog("Delete this download?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete Download", role: .destructive) { model.downloads.delete(item.id) }
             if record?.state == .finished {
-                Button("Play") { model.play(record?.playableItem ?? item) }
+                Button("Play") {
+                    let playable = record?.playableItem ?? item
+                    if let onPlay { onPlay(playable) } else { model.play(playable) }
+                }
             }
         }
         .accessibilityLabel(wideTitle)
@@ -77,7 +82,6 @@ struct DownloadButton: View {
         case .failed, nil:
             guard let jellyfin = model.jellyfin else { return }
             let preferences = model.preferences
-            if record?.state == .failed { model.downloads.delete(item.id) }
             Task {
                 await model.downloads.download(item, jellyfin: jellyfin, quality: preferences.downloadQuality,
                                                wifiOnly: preferences.downloadOnWifiOnly)
@@ -159,7 +163,7 @@ struct DownloadsView: View {
                                 Text(group.title).font(.system(size: 19, weight: .bold))
                             }
                             ForEach(group.records) { record in
-                                DownloadRow(record: record, editing: editing)
+                                DownloadRow(record: record, editing: editing, onPlay: play)
                             }
                         }
                     }
@@ -184,6 +188,19 @@ struct DownloadsView: View {
                     Button(editing ? "Done" : "Edit") { withAnimation(Theme.spring) { editing.toggle() } }
                 }
             }
+        }
+    }
+
+    /// As a sheet this has to close first: the player can't open from underneath it.
+    private func play(_ item: Item) {
+        guard showsClose else {
+            model.play(item)
+            return
+        }
+        dismiss()
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            model.play(item)
         }
     }
 
@@ -218,11 +235,12 @@ struct DownloadsView: View {
 struct DownloadRow: View {
     var record: DownloadRecord
     var editing: Bool
+    var onPlay: (Item) -> Void
     @Environment(AppModel.self) private var model
 
     var body: some View {
         HStack(spacing: 14) {
-            Button { play() } label: {
+            Button { onPlay(record.playableItem) } label: {
                 Artwork(url: model.downloads.artwork(for: record), placeholder: record.item.name)
                     .frame(width: 130, height: 73)
                     .overlay {
@@ -254,7 +272,7 @@ struct DownloadRow: View {
                 .buttonStyle(PressScaleStyle())
                 .transition(.scale.combined(with: .opacity))
             } else {
-                DownloadButton(item: record.item, style: .icon)
+                DownloadButton(item: record.item, style: .icon, onPlay: onPlay)
             }
         }
     }
@@ -266,14 +284,12 @@ struct DownloadRow: View {
             let runtime = record.item.runTimeTicks != nil ? record.item.runtimeSeconds.runtimeText + " | " : ""
             return runtime + size
         case .downloading, .queued:
-            return "Downloading… \(Int(record.fraction * 100))%"
+            guard record.bytesWritten > 0 || record.fraction > 0 else { return "Waiting for the server…" }
+            let size = ByteCountFormatter.string(fromByteCount: record.bytesWritten, countStyle: .file)
+            return "Downloading… \(Int(record.fraction * 100))% (\(size))"
         case .failed:
-            return "Download failed. Tap the icon to try again."
+            return "Download failed. \(record.failure.map { $0 + " " } ?? "")Tap the icon to try again."
         }
-    }
-
-    private func play() {
-        model.play(record.playableItem)
     }
 }
 

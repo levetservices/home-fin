@@ -118,6 +118,8 @@ final class UnitTests: XCTestCase {
         XCTAssertTrue(mp4.isOriginal)
         XCTAssertEqual(mp4.url.path, "/Items/v1/Download")
         XCTAssertEqual(mp4.expectedBytes, 1_234_567)
+        // `ApiKey`, not `api_key`: the old name is ignored when legacy authorization is off.
+        XCTAssertEqual(mp4.url.query, "ApiKey=tok")
 
         // Standard doesn't keep a big original: the server makes a 720p copy.
         let standard = client.downloadSource(for: video(container: "mp4", video: "h264", audio: "aac", width: 3840), quality: .standard)
@@ -125,17 +127,41 @@ final class UnitTests: XCTestCase {
 
         let mkv = client.downloadSource(for: video(container: "mkv", video: "h264", audio: "aac", width: 1280), quality: .higher)
         XCTAssertFalse(mkv.isOriginal)
-        XCTAssertEqual(mkv.url.path, "/Videos/v1/stream.mp4")
+        XCTAssertEqual(mkv.url.path, "/Videos/v1/master.m3u8")
         let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: mkv.url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         XCTAssertEqual(query["VideoCodec"], "h264")
         XCTAssertEqual(query["AudioCodec"], "aac")
-        XCTAssertEqual(query["api_key"], "tok")
+        XCTAssertEqual(query["ApiKey"], "tok")
+        XCTAssertFalse((query["PlaySessionId"] ?? "").isEmpty)
         XCTAssertEqual(query["MaxWidth"], "1920")
+        XCTAssertEqual(query["MediaSourceId"], "v1", "Jellyfin refuses the playlist without it")
         // An hour at 7.16 Mbps ≈ 3.2 GB.
         XCTAssertEqual(Double(mkv.expectedBytes ?? 0), 3_222_000_000, accuracy: 1_000_000)
 
         let dts = client.downloadSource(for: video(container: "mp4", video: "h264", audio: "dts", width: 1280), quality: .higher)
         XCTAssertFalse(dts.isOriginal, "DTS audio doesn't play on Apple devices")
+    }
+
+    func testChunkedDownloadLocationAndProgress() throws {
+        let home = "/var/mobile/Containers/Data/Application/ABC"
+        let location = URL(fileURLWithPath: "/private\(home)/Library/com.apple.UserManagedAssets.x/Film.movpkg")
+        XCTAssertEqual(DownloadStore.assetPath(for: location, home: home), "Library/com.apple.UserManagedAssets.x/Film.movpkg")
+        XCTAssertEqual(DownloadStore.assetPath(for: URL(fileURLWithPath: "/elsewhere/Film.movpkg"), home: home), "/elsewhere/Film.movpkg")
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("hf-chunks-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = DownloadStore(directory: directory)
+        var record = DownloadRecord(item: Item(id: "m1", name: "Film", type: "Movie"), fileName: "m1.movpkg", quality: .standard, userId: "u1")
+        XCTAssertEqual(store.fileURL(for: record).lastPathComponent, "m1.movpkg")
+        record.assetPath = "Library/x/Film.movpkg"
+        XCTAssertEqual(store.fileURL(for: record).path, NSHomeDirectory() + "/Library/x/Film.movpkg")
+
+        // Chunked downloads go by running time, not the estimated size.
+        record.state = .downloading
+        record.bytesExpected = 1000
+        record.bytesWritten = 900
+        record.progress = 0.25
+        XCTAssertEqual(record.fraction, 0.25, accuracy: 0.001)
     }
 
     func testDownloadStorePersistsAndSyncsState() throws {
@@ -166,7 +192,19 @@ final class UnitTests: XCTestCase {
         XCTAssertEqual(saved.series?.name, "Deep Orbit")
         XCTAssertEqual(reopened.totalBytes(userId: "u1"), 400)
 
+        // Resume data is handed over once, and goes with the download.
+        reopened.saveResumeData(Data([1, 2, 3]), for: "e1")
+        XCTAssertEqual(reopened.takeResumeData(for: "e1"), Data([1, 2, 3]))
+        XCTAssertNil(reopened.takeResumeData(for: "e1"))
+        reopened.saveResumeData(Data([4]), for: "e1")
+
+        // Progress ticks stay in memory.
+        reopened.update("e1", saving: false) { $0.bytesWritten = 450 }
+        XCTAssertEqual(reopened.record("e1")?.bytesWritten, 450)
+        XCTAssertEqual(DownloadStore(directory: directory).record("e1")?.bytesWritten, 400)
+
         reopened.remove("e1")
+        XCTAssertNil(reopened.takeResumeData(for: "e1"))
         XCTAssertNil(reopened.record("e1"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: reopened.fileURL(for: saved).path))
         reopened.removeAll()

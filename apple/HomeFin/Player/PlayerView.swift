@@ -43,7 +43,6 @@ private struct PlayerPresentation: ViewModifier {
 struct PlayerView: View {
     var item: Item
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     @State private var engine = PlaybackEngine()
     @State private var controlsVisible = true
     @State private var locked = false
@@ -185,7 +184,7 @@ struct PlayerView: View {
         ZStack {
             HStack(spacing: 16) {
                 Button { close() } label: {
-                    Image(systemName: "xmark").font(.system(size: 22, weight: .semibold)).frame(width: 40, height: 40)
+                    Image(systemName: "xmark").font(.system(size: 22, weight: .semibold)).frame(width: 52, height: 52)
                 }
                 .buttonStyle(PressScaleStyle())
                 .accessibilityLabel("Close")
@@ -214,9 +213,9 @@ struct PlayerView: View {
     }
 
     private var centreButtons: some View {
-        HStack(spacing: 90) {
+        HStack(spacing: 64) {
             Button { skip(-10) } label: {
-                Image(systemName: "gobackward.10").font(.system(size: 38, weight: .regular))
+                Image(systemName: "gobackward.10").font(.system(size: 38, weight: .regular)).frame(width: 70, height: 70)
             }
             .accessibilityLabel("Back 10 seconds")
             Button { engine.togglePlay(); scheduleHide() } label: {
@@ -227,7 +226,7 @@ struct PlayerView: View {
             }
             .accessibilityLabel(engine.isPlaying ? "Pause" : "Play")
             Button { skip(10) } label: {
-                Image(systemName: "goforward.10").font(.system(size: 38, weight: .regular))
+                Image(systemName: "goforward.10").font(.system(size: 38, weight: .regular)).frame(width: 70, height: 70)
             }
             .accessibilityLabel("Forward 10 seconds")
         }
@@ -463,7 +462,7 @@ struct PlayerView: View {
             action()
             hideTask?.cancel()
         } label: {
-            Label(title, systemImage: symbol).labelStyle(TightLabelStyle())
+            Label(title, systemImage: symbol).labelStyle(TightLabelStyle()).frame(minHeight: 44)
         }
         .buttonStyle(PressScaleStyle())
     }
@@ -484,7 +483,8 @@ struct PlayerView: View {
 
     private func close() {
         Task { await engine.stop() }
-        dismiss()
+        // What presents the player, so clearing it always closes it.
+        model.nowPlaying = nil
     }
 
     private func skip(_ seconds: Double) {
@@ -547,6 +547,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var lastSave = Date.distantPast
+    /// The player was closed. Final: anything still loading must not start playing with no screen.
     @ObservationIgnored private var stopped = false
     private let nowPlaying = NowPlayingInfo()
 
@@ -586,8 +587,7 @@ final class PlaybackEngine {
     /// Plays `item` from `seconds` (nil = its resume point): the downloaded file when there is
     /// one, otherwise a stream.
     private func open(_ item: Item, at seconds: Double?, audio: Int? = nil, subtitle: Int? = nil) async throws {
-        guard let model else { return }
-        stopped = false
+        guard let model, !stopped else { return }
         var item = item
         let plan: PlaybackPlan
         if let demo = await demoPlan(for: &item) {
@@ -606,6 +606,7 @@ final class PlaybackEngine {
             plan = try await jellyfin.playbackPlan(for: item, maxBitrate: model.maxBitrate, startSeconds: seconds,
                                                    audioStreamIndex: audio, subtitleStreamIndex: subtitle)
         }
+        guard !stopped else { return }
         current = item
         self.plan = plan
         duration = item.runtimeSeconds
@@ -620,11 +621,13 @@ final class PlaybackEngine {
         if plan.startSeconds > 1 {
             _ = await player.seek(to: CMTime(seconds: plan.startSeconds, preferredTimescale: 600))
         }
+        guard !stopped else { return }
         position = plan.startSeconds
         observe(player, item: playerItem)
         self.player = player
         player.play()
         if let jellyfin = model.jellyfin, !plan.isOffline { await jellyfin.reportStart(plan, seconds: plan.startSeconds) }
+        guard !stopped else { return }
         nowPlaying.update(title: title, subtitle: item.seriesName, duration: duration, position: position, rate: 1)
         await loadEpisodes(for: item)
     }

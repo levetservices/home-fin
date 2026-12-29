@@ -99,10 +99,12 @@ struct GlassCircleButton: View {
     }
 }
 
-/// Shrinks a touch when pressed.
+/// Shrinks a touch when pressed. The whole label takes the tap, not just the symbol's own shape:
+/// otherwise a near miss goes through to whatever is behind (in the player, hiding the controls).
 struct PressScaleStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .contentShape(Rectangle())
             .scaleEffect(configuration.isPressed ? 0.92 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(Theme.spring, value: configuration.isPressed)

@@ -6,6 +6,7 @@
 import { request as httpRequest, createServer } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { connect as netConnect } from 'node:net';
+import { pipeline } from 'node:stream';
 import { connect as tlsConnect } from 'node:tls';
 
 import { createApp } from './app.mjs';
@@ -76,12 +77,18 @@ function proxyRequest(req, res) {
         headers: forwardedHeaders(req)
     }, (upRes) => {
         res.writeHead(upRes.statusCode, upRes.statusMessage, upRes.headers);
-        upRes.pipe(res);
+        // Unlike pipe(), this closes each side when the other drops: a cut-off download fails
+        // (and can be retried) instead of hanging, and Jellyfin stops converting for nobody.
+        pipeline(upRes, res, () => {});
     });
     upstream.on('error', (err) => {
         console.error('[homefin-accounts] proxy error', err.message);
         if (!res.headersSent) sendJson(res, 502, { error: 'Jellyfin is unreachable' });
         else res.destroy();
+    });
+    // Gone before Jellyfin answered.
+    res.on('close', () => {
+        if (!res.writableFinished) upstream.destroy();
     });
     req.pipe(upstream);
 }

@@ -51,7 +51,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
-        BackgroundDownloadEvents.completion = completionHandler
+        BackgroundDownloadEvents.completions[identifier] = completionHandler
     }
 }
 
@@ -64,7 +64,12 @@ enum Orientation {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         allowed = mask
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
-        scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        // Whatever is on top (the player, over a sheet) decides the orientation, so tell that one too.
+        var controller = scene.keyWindow?.rootViewController
+        while let current = controller {
+            current.setNeedsUpdateOfSupportedInterfaceOrientations()
+            controller = current.presentedViewController
+        }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
     }
 }
@@ -73,6 +78,7 @@ enum Orientation {
 /// Picks the screen for where the app is: welcome, signing in, Who's watching?, or the app itself.
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         @Bindable var model = model
@@ -94,6 +100,9 @@ struct RootView: View {
             }
         }
         .task { await model.start() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await model.resumeDownloads() } }
+        }
         .sheet(item: $model.detail) { item in
             DetailView(item: item)
                 .environment(model)

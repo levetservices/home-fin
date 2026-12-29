@@ -163,8 +163,15 @@ final class AppModel {
     private func enterMain() async {
         isOffline = false
         withAnimation(Theme.spring) { phase = .main }
+        await resumeDownloads()
         if let jellyfin { await downloads.sync(with: jellyfin) }
         await refreshArrivals()
+    }
+
+    /// Picks up downloads that were cut off while the app was closed or in the background.
+    func resumeDownloads() async {
+        guard phase == .main, !isOffline, let jellyfin else { return }
+        await downloads.resumeInterrupted(jellyfin: jellyfin, preferences: preferences)
     }
 
     private func loadServerDetails(_ url: URL) async {
@@ -216,6 +223,7 @@ final class AppModel {
     /// Who's watching? → this profile (with its PIN if locked).
     func choose(_ profile: HomeFinProfile, pin: String? = nil) async throws {
         guard let server else { return }
+        downloads.pauseRestarts()
         if let old = jellyfin { await old.logout() }
         let auth = try await AccountsClient(server: server).profileSession(profileId: profile.id, device: device, pin: pin)
         adopt(auth, profile: profile)
@@ -247,6 +255,7 @@ final class AppModel {
     func signOut() async {
         detail = nil
         nowPlaying = nil
+        downloads.pauseRestarts()
         await jellyfin?.logout()
         if let server, accountsEnabled { await AccountsClient(server: server).logout() }
         store.clear()

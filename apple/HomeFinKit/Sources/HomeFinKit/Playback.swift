@@ -113,7 +113,7 @@ extension JellyfinClient {
         if source.supportsDirectPlay == true && !pickedTracks {
             let url = HTTP.url(server, "/Videos/\(item.id)/stream", [
                 "static": "true", "MediaSourceId": sourceId, "PlaySessionId": info.playSessionId,
-                "DeviceId": device.id, "api_key": token
+                "DeviceId": device.id, "ApiKey": token
             ])
             return finish(PlaybackPlan(url: url, itemId: item.id, mediaSourceId: sourceId, playSessionId: info.playSessionId,
                                        playMethod: "DirectPlay", startSeconds: start))
@@ -125,7 +125,7 @@ extension JellyfinClient {
         let serverQuery = URLComponents(string: transcoding)?.queryItems ?? []
         var queryItems = serverQuery
         if !serverQuery.contains(where: { $0.name.lowercased() == "api_key" || $0.name.lowercased() == "apikey" }) {
-            queryItems.append(URLQueryItem(name: "api_key", value: token))
+            queryItems.append(URLQueryItem(name: "ApiKey", value: token))
         }
         components.queryItems = queryItems
         guard let url = components.url else { throw HomeFinError(message: "Bad stream address from the server.", code: "bad_url") }
