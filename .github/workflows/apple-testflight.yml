@@ -88,9 +88,14 @@ jobs:
         working-directory: apple
         run: |
           set -o pipefail
+          # iOS has no entitlements to keep, so it's signed only at export, with the cloud-managed
+          # distribution certificate. Signing here would want a development certificate (whose key
+          # isn't on the runner) and a registered device.
+          EXTRA=""
+          if [ "${{ matrix.platform }}" = iOS ]; then EXTRA="CODE_SIGNING_ALLOWED=NO"; fi
           xcodebuild archive -project HomeFin.xcodeproj -scheme HomeFin -configuration Release \
             -destination '${{ matrix.destination }}' -archivePath build/HomeFin.xcarchive \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$BUILD_NUMBER" $EXTRA \
             -allowProvisioningUpdates \
             -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8 \
             -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
