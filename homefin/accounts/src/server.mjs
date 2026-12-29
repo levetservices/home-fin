@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream';
 import { connect as tlsConnect } from 'node:tls';
 
 import { createApp } from './app.mjs';
+import { createChunkQueue, downloadChunk } from './chunks.mjs';
 import { hashSecret, parseKey } from './crypto.mjs';
 import { openDatabase } from './db.mjs';
 import { sendJson } from './http.mjs';
@@ -68,7 +69,8 @@ function forwardedHeaders(req) {
     return headers;
 }
 
-function proxyRequest(req, res) {
+/** `retry(status)`, for downloads' chunks: takes over a failed answer by returning true. */
+function proxyRequest(req, res, retry) {
     const upstream = (isHttps ? httpsRequest : httpRequest)({
         hostname: target.hostname,
         port: targetPort,
@@ -76,12 +78,17 @@ function proxyRequest(req, res) {
         path: req.url,
         headers: forwardedHeaders(req)
     }, (upRes) => {
+        if (upRes.statusCode >= 400 && retry?.(upRes.statusCode)) {
+            upRes.resume();
+            return;
+        }
         res.writeHead(upRes.statusCode, upRes.statusMessage, upRes.headers);
         // Unlike pipe(), this closes each side when the other drops: a cut-off download fails
         // (and can be retried) instead of hanging, and Jellyfin stops converting for nobody.
         pipeline(upRes, res, () => {});
     });
     upstream.on('error', (err) => {
+        if (!res.headersSent && !res.destroyed && retry?.(0)) return;
         console.error('[homefin-accounts] proxy error', err.message);
         if (!res.headersSent) sendJson(res, 502, { error: 'Jellyfin is unreachable' });
         else res.destroy();
@@ -91,6 +98,29 @@ function proxyRequest(req, res) {
         if (!res.writableFinished) upstream.destroy();
     });
     req.pipe(upstream);
+}
+
+const chunks = createChunkQueue();
+const CHUNK_TRIES = 5;
+
+/** A download's chunk: waits its turn, and is asked for again if Jellyfin's conversion was restarting. */
+async function proxyChunk(req, res, { session, index }) {
+    const gone = new AbortController();
+    res.on('close', () => gone.abort());
+    const release = await chunks.enter(session, index, gone.signal);
+    if (!release) return;
+    res.on('close', release);
+    if (res.destroyed) return release();
+    let tries = 1;
+    const attempt = () => proxyRequest(req, res, (status) => {
+        // Refusals (signed out, not allowed) are final; missing and server errors pass.
+        if (status === 401 || status === 403 || tries >= CHUNK_TRIES) return false;
+        console.warn(`[homefin-accounts] download chunk ${index}: ${status || 'no answer'}, trying again (${tries})`);
+        setTimeout(() => { if (!res.destroyed) attempt(); }, 1000 * tries);
+        tries += 1;
+        return true;
+    });
+    attempt();
 }
 
 function proxyUpgrade(req, socket, head) {
@@ -124,7 +154,10 @@ const server = createServer((req, res) => {
         if (path === '/health') return sendJson(res, 200, { ok: true });
         return handleApi(req, res, path);
     }
-    if (config.proxy) return proxyRequest(req, res);
+    if (config.proxy) {
+        const chunk = downloadChunk(req.method, req.url);
+        return chunk ? proxyChunk(req, res, chunk) : proxyRequest(req, res);
+    }
     return sendJson(res, 404, { error: 'Not found' });
 });
 
